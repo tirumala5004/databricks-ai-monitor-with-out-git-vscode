@@ -3,38 +3,33 @@ bundle:
   
 variables:
   workspace_name:
-    description: "Workspace identifier for telemetry collection"
-    default: "production"
+    description: "Logical name of the monitored workspace"
+    default: "primary"
+
+  monitored_workspace_url:
+    description: "Databricks workspace URL to monitor"
+    default: "https://dbc-f6c5df36-9d3f.cloud.databricks.com"
+
+  secret_scope:
+    description: "Databricks secret scope containing workspace/API tokens"
+    default: "databricks-monitor"
+
+  workspace_token_secret_key:
+    description: "Secret key containing the monitored workspace token"
+    default: "workspace-token"
   
   lookback_days:
     description: "Days of historical data to collect"
     default: 30
-  
-  catalog_prefix:
-    description: "Catalog prefix for data isolation"
-    default: "ops"
 
 include:
   - resources/*.yml
 
 targets:
-  dev:
+  default:
     mode: development
     default: true
     workspace:
-      host: https://your-workspace-dev.cloud.databricks.com
+      host: https://dbc-f6c5df36-9d3f.cloud.databricks.com
     variables:
-      workspace_name: "dev"
-      catalog_prefix: "ops_dev"
-    
-  prod:
-    mode: production
-    workspace:
-      host: https://your-workspace-prod.cloud.databricks.com
-    variables:
-      workspace_name: "prod"
-      catalog_prefix: "ops"
-    
-    # Production requires explicit approval
-    run_as:
-      service_principal_name: "sp-databricks-monitor"
+      workspace_name: "primary"

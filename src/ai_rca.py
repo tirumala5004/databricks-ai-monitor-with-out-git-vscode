@@ -4,6 +4,7 @@ Provides structured failure analysis with confidence scoring and recommendations
 """
 from __future__ import annotations
 import json
+import os
 import re
 import time
 from dataclasses import dataclass
@@ -74,6 +75,16 @@ class AIRCAConfig:
     min_confidence_for_autoheal: float = 0.80
     max_error_chars: int = 3000
     max_log_chars: int = 8000
+
+    @classmethod
+    def from_env(cls) -> "AIRCAConfig":
+        """Load Databricks Model Serving configuration from environment."""
+        return cls(
+            databricks_host=os.getenv("DATABRICKS_HOST", "").rstrip("/"),
+            databricks_token=os.getenv("DATABRICKS_TOKEN", ""),
+            serving_model=os.getenv("RCA_SERVING_MODEL", ""),
+            min_confidence_for_autoheal=float(os.getenv("RCA_MIN_CONFIDENCE", "0.80")),
+        )
 
 
 # Safe auto-heal classes
@@ -180,6 +191,9 @@ def build_user_prompt(evidence: EvidenceBundle, cfg: AIRCAConfig) -> str:
 
 def call_model(evidence: EvidenceBundle, cfg: AIRCAConfig) -> RCAResult:
     """Call AI serving endpoint with retry logic"""
+    if not cfg.serving_model:
+        return rule_based_rca(evidence)
+
     client = OpenAI(
         api_key=cfg.databricks_token,
         base_url=f"{cfg.databricks_host.rstrip('/')}/serving-endpoints",
@@ -216,6 +230,62 @@ def call_model(evidence: EvidenceBundle, cfg: AIRCAConfig) -> RCAResult:
                 time.sleep(wait_time)
     
     raise RuntimeError(f"AI RCA inference failed after {cfg.max_retries} retries: {last_error}")
+
+
+def rule_based_rca(evidence: EvidenceBundle) -> RCAResult:
+    """Conservative fallback when a Databricks serving endpoint is not configured."""
+    text = f"{evidence.error_message}\n{evidence.log_excerpt}".lower()
+    checks = ["Configure RCA_SERVING_MODEL for Databricks Model Serving based RCA"]
+
+    if "cluster" in text and ("startup" in text or "start" in text):
+        return RCAResult(
+            failure_class=FailureClass.CLUSTER_STARTUP,
+            confidence=0.82,
+            summary="The failure appears to be related to cluster startup or initialization.",
+            recommended_action=RecommendedAction.REPAIR_RUN,
+            auto_heal_safe=True,
+            evidence_signals=["cluster startup signal in failure text"],
+            next_checks=checks,
+        )
+    if "executor" in text and ("lost" in text or "failed" in text):
+        return RCAResult(
+            failure_class=FailureClass.EXECUTOR_LOST,
+            confidence=0.82,
+            summary="The failure appears to be caused by executor loss during execution.",
+            recommended_action=RecommendedAction.REPAIR_RUN,
+            auto_heal_safe=True,
+            evidence_signals=["executor loss signal in failure text"],
+            next_checks=checks,
+        )
+    if "timeout" in text or "temporar" in text or "network" in text:
+        return RCAResult(
+            failure_class=FailureClass.TRANSIENT_NETWORK,
+            confidence=0.80,
+            summary="The failure appears to be a transient network or timeout issue.",
+            recommended_action=RecommendedAction.REPAIR_RUN,
+            auto_heal_safe=True,
+            evidence_signals=["network or timeout signal in failure text"],
+            next_checks=checks,
+        )
+    if "library" in text and ("install" in text or "dependency" in text):
+        return RCAResult(
+            failure_class=FailureClass.LIBRARY_INSTALL,
+            confidence=0.80,
+            summary="The failure appears to be related to library or dependency installation.",
+            recommended_action=RecommendedAction.RERUN,
+            auto_heal_safe=True,
+            evidence_signals=["library installation signal in failure text"],
+            next_checks=checks,
+        )
+    return RCAResult(
+        failure_class=FailureClass.UNKNOWN,
+        confidence=0.30,
+        summary="There is not enough evidence to safely classify this failure.",
+        recommended_action=RecommendedAction.ESCALATE,
+        auto_heal_safe=False,
+        evidence_signals=[],
+        next_checks=checks + ["Review run output and task logs manually"],
+    )
 
 
 def apply_guardrails(result: RCAResult, cfg: AIRCAConfig) -> RCAResult:

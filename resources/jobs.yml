@@ -1,86 +1,68 @@
 resources:
   jobs:
-    # Main telemetry collector job
-    workflow_monitor_collect_api_telemetry:
-      name: "[${var.workspace_name}] API Telemetry Collector"
-      
-      schedule:
-        quartz_cron_expression: "0 */15 * * * ?"  # Every 15 minutes
-        timezone_id: "UTC"
-        pause_status: UNPAUSED
-      
+    workflow_monitor_setup_tables:
+      name: "[${var.workspace_name}] Monitoring Setup Tables"
       tasks:
-        - task_key: collect_telemetry
-          description: "Collect Jobs API data and normalize to Delta tables"
-          
+        - task_key: setup_tables
           notebook_task:
-            notebook_path: ./notebooks/collect_jobs_api_telemetry.py
-            base_parameters:
-              workspace_name: "${var.workspace_name}"
-              lookback_days: "${var.lookback_days}"
-              page_limit: "25"
-          
-          new_cluster:
-            spark_version: "15.4.x-scala2.12"
-            node_type_id: "Standard_DS3_v2"
-            num_workers: 1
-            spark_conf:
-              "spark.databricks.delta.optimizeWrite.enabled": "true"
-              "spark.databricks.delta.autoCompact.enabled": "true"
-          
-          timeout_seconds: 3600
-          max_retries: 2
-          min_retry_interval_millis: 60000
-      
-      email_notifications:
-        on_failure:
-          - "data-platform-alerts@company.com"
-      
+            notebook_path: ../notebooks/setup_tables.py
+          timeout_seconds: 1200
       tags:
         environment: "${var.workspace_name}"
-        purpose: "monitoring"
-        owner: "data-platform"
-    
-    # Canary validation job
+        purpose: "setup"
+
+    workflow_monitor_collect_api_telemetry:
+      name: "[${var.workspace_name}] Workflow Telemetry Collector"
+
+      schedule:
+        quartz_cron_expression: "0 */30 * * * ?"
+        timezone_id: "UTC"
+        pause_status: UNPAUSED
+
+      tasks:
+        - task_key: collect_telemetry
+          description: "Collect Jobs API, cluster, permission, run output, and task telemetry"
+          notebook_task:
+            notebook_path: ../notebooks/collect_jobs_api_telemetry.py
+            base_parameters:
+              workspace_name: "${var.workspace_name}"
+              workspace_url: "${var.monitored_workspace_url}"
+              secret_scope: "${var.secret_scope}"
+              token_secret_key: "${var.workspace_token_secret_key}"
+              lookback_days: "${var.lookback_days}"
+              page_limit: "25"
+              include_run_output: "true"
+          timeout_seconds: 7200
+          max_retries: 2
+          min_retry_interval_millis: 60000
+
+      tags:
+        environment: "${var.workspace_name}"
+        purpose: "workflow-monitoring"
+        cloud: "azure"
+
     workflow_monitor_canary:
       name: "[${var.workspace_name}] Monitoring Canary"
-      
       tasks:
         - task_key: canary_task
-          description: "Validate monitoring system health"
-          
-          spark_python_task:
-            python_file: ./notebooks/canary_job.py
-          
-          new_cluster:
-            spark_version: "15.4.x-scala2.12"
-            node_type_id: "Standard_DS3_v2"
-            num_workers: 1
-          
+          notebook_task:
+            notebook_path: ../notebooks/canary_job.py
+            base_parameters:
+              workspace_name: "${var.workspace_name}"
           timeout_seconds: 600
-      
       tags:
         environment: "${var.workspace_name}"
         purpose: "validation"
-    
-    # Failure injection for testing
+
     workflow_monitor_failure_injection:
       name: "[${var.workspace_name}] Failure Injection Test"
-      
       tasks:
         - task_key: controlled_failure
-          description: "Simulate transient failure for self-heal testing"
-          
-          spark_python_task:
-            python_file: ./notebooks/failure_injection.py
-          
-          new_cluster:
-            spark_version: "15.4.x-scala2.12"
-            node_type_id: "Standard_DS3_v2"
-            num_workers: 1
-          
+          notebook_task:
+            notebook_path: ../notebooks/failure_injection.py
+            base_parameters:
+              workspace_name: "${var.workspace_name}"
           timeout_seconds: 600
-      
       tags:
         environment: "${var.workspace_name}"
-        purpose: "testing"
+        purpose: "self-heal-testing"

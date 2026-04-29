@@ -1,135 +1,116 @@
 # Databricks notebook source
-"""
-Main telemetry collection job
-Extracts job and run data from Databricks Jobs API and persists to Delta tables
-"""
+"""Main telemetry collection job for Databricks workspaces."""
 
 # COMMAND ----------
-# MAGIC %pip install python-dotenv
-# MAGIC dbutils.library.restartPython()
-
-# COMMAND ----------
+import os
 import sys
-sys.path.append('/Workspace/Repos/your-repo/databricks-ai-monitor/src')
 
-from api_collectors import DatabricksAPICollector, BronzeWriter, SilverNormalizer
-from config import CollectorConfig
 from pyspark.sql import SparkSession
 
+sys.path.append("../src")
+sys.path.append("/Workspace/Shared/databricks-ai-monitor/src")
+
+from api_collectors import BronzeWriter, DatabricksAPICollector, SilverNormalizer
+from config import CollectorConfig
+
 # COMMAND ----------
-# Get configuration from widgets or environment
-dbutils.widgets.text("workspace_name", "production", "Workspace Name")
+dbutils.widgets.text("workspace_name", "primary", "Workspace Name")
+dbutils.widgets.text("workspace_url", "", "Workspace URL")
+dbutils.widgets.text("secret_scope", "databricks-monitor", "Secret Scope")
+dbutils.widgets.text("token_secret_key", "workspace-token", "Token Secret Key")
 dbutils.widgets.text("lookback_days", "30", "Lookback Days")
-dbutils.widgets.text("page_limit", "25", "Page Limit")
+dbutils.widgets.text("page_limit", "100", "Page Limit")
+dbutils.widgets.text("include_run_output", "true", "Include Failed Run Output")
 
 workspace_name = dbutils.widgets.get("workspace_name")
+workspace_url = dbutils.widgets.get("workspace_url").rstrip("/")
+secret_scope = dbutils.widgets.get("secret_scope")
+token_secret_key = dbutils.widgets.get("token_secret_key")
 lookback_days = int(dbutils.widgets.get("lookback_days"))
 page_limit = int(dbutils.widgets.get("page_limit"))
+include_run_output = dbutils.widgets.get("include_run_output").lower() == "true"
 
-# COMMAND ----------
-# Initialize configuration
-config = CollectorConfig.from_env()
+token = dbutils.secrets.get(scope=secret_scope, key=token_secret_key)
+
+os.environ["DATABRICKS_HOST"] = workspace_url
+os.environ["DATABRICKS_TOKEN"] = token
+os.environ["WORKSPACE_NAME"] = workspace_name
+os.environ["LOOKBACK_DAYS"] = str(lookback_days)
+os.environ["PAGE_LIMIT"] = str(page_limit)
+os.environ["INCLUDE_RUN_OUTPUT"] = str(include_run_output).lower()
+
 spark = SparkSession.builder.getOrCreate()
-
-print("="*60)
-print("DATABRICKS API TELEMETRY COLLECTOR")
-print("="*60)
-print(f"Workspace: {workspace_name}")
-print(f"Lookback Days: {lookback_days}")
-print(f"Page Limit: {page_limit}")
-print("="*60)
+config = CollectorConfig.from_env()
 
 # COMMAND ----------
-# STEP 1: Collect API Data
 collector = DatabricksAPICollector(
     workspace_url=config.workspace_url,
     token=config.token,
-    lookback_days=lookback_days,
-    page_limit=page_limit
+    lookback_days=config.lookback_days,
+    page_limit=config.page_limit,
 )
 
-print("\n[1/4] Collecting jobs inventory...")
 jobs_payload = collector.list_jobs()
-
-print("\n[2/4] Collecting run history...")
 runs_payload = collector.list_runs(completed_only=False, expand_tasks=True)
+enriched_runs = collector.enrich_runs(runs_payload, max_enrichment=config.max_enrichment_runs)
+clusters_payload = collector.list_clusters() if config.include_clusters else []
+permissions_payload = collector.collect_permissions(jobs_payload) if config.include_permissions else []
+run_outputs = collector.collect_run_outputs(runs_payload, config.max_output_runs) if config.include_run_output else []
 
-print("\n[3/4] Enriching failed and slow runs...")
-enriched_runs = collector.enrich_failed_and_slow_runs(runs_payload, max_enrichment=200)
-
-# COMMAND ----------
-# STEP 2: Write to Bronze
-print("\n[4/4] Writing to bronze layer...")
-bronze_writer = BronzeWriter(spark, workspace_name)
-bronze_writer.write_bronze(jobs_payload, runs_payload, enriched_runs)
+print(f"Collected jobs={len(jobs_payload)}, runs={len(runs_payload)}, enriched_runs={len(enriched_runs)}")
+print(f"Collected clusters={len(clusters_payload)}, permissions={len(permissions_payload)}, run_outputs={len(run_outputs)}")
 
 # COMMAND ----------
-# STEP 3: Normalize to Silver
-print("\n[5/7] Normalizing to silver layer...")
-normalizer = SilverNormalizer(spark)
+bronze_writer = BronzeWriter(spark, workspace_name=config.workspace_name, bronze_schema=config.bronze_schema)
+bronze_writer.write_bronze({
+    "job": jobs_payload,
+    "run": runs_payload,
+    "run_detail": enriched_runs,
+    "cluster": clusters_payload,
+    "job_permission": permissions_payload,
+    "run_output": run_outputs,
+})
 
+# COMMAND ----------
+normalizer = SilverNormalizer(spark, workspace_name=config.workspace_name, silver_schema=config.silver_schema)
 normalizer.normalize_jobs(jobs_payload)
 normalizer.normalize_runs(runs_payload)
 normalizer.normalize_tasks(enriched_runs)
+normalizer.normalize_clusters(clusters_payload)
+normalizer.normalize_permissions(permissions_payload)
+normalizer.normalize_run_outputs(run_outputs)
 
 # COMMAND ----------
-# STEP 4: Build Gold Aggregations
-print("\n[6/7] Building gold layer aggregations...")
-
 spark.sql("""
 CREATE OR REPLACE TABLE ops_gold.job_daily_summary AS
 SELECT
-    CAST(start_ts AS DATE) AS run_date,
-    job_id,
+    r.workspace_name,
+    CAST(r.start_ts AS DATE) AS run_date,
+    r.job_id,
     MAX(j.job_name) AS job_name,
     COUNT(*) AS total_runs,
-    SUM(CASE WHEN result_state = 'SUCCESS' THEN 1 ELSE 0 END) AS success_runs,
-    SUM(CASE WHEN result_state = 'FAILED' THEN 1 ELSE 0 END) AS failed_runs,
-    ROUND(AVG(runtime_min), 2) AS avg_runtime_min,
-    ROUND(MAX(runtime_min), 2) AS max_runtime_min,
-    percentile_approx(runtime_min, 0.95) AS p95_runtime_min,
-    ROUND(SUM(runtime_min) / 60, 2) AS total_duration_hours,
-    ROUND(AVG(COALESCE(queue_duration_min, 0)), 2) AS avg_queue_duration_min,
+    SUM(CASE WHEN r.result_state = 'SUCCESS' THEN 1 ELSE 0 END) AS success_runs,
+    SUM(CASE WHEN r.result_state = 'FAILED' THEN 1 ELSE 0 END) AS failed_runs,
+    ROUND(AVG(r.runtime_min), 2) AS avg_runtime_min,
+    ROUND(MAX(r.runtime_min), 2) AS max_runtime_min,
+    percentile_approx(r.runtime_min, 0.95) AS p95_runtime_min,
+    ROUND(SUM(r.runtime_min) / 60, 2) AS total_duration_hours,
     CURRENT_TIMESTAMP() AS last_updated
 FROM ops_silver.job_runs r
-LEFT JOIN ops_silver.jobs_master j ON r.job_id = j.job_id
-WHERE start_ts IS NOT NULL
-GROUP BY CAST(start_ts AS DATE), job_id
+LEFT JOIN ops_silver.jobs_master j
+  ON r.workspace_name = j.workspace_name AND r.job_id = j.job_id
+WHERE r.start_ts IS NOT NULL
+GROUP BY r.workspace_name, CAST(r.start_ts AS DATE), r.job_id
 """)
-
-print("✓ Gold aggregations complete")
-
-# COMMAND ----------
-# STEP 5: Validation and Summary
-print("\n[7/7] Collection Summary:")
-print("="*60)
 
 summary = spark.sql("""
-SELECT 
-    'Jobs' AS entity,
-    COUNT(*) AS count
-FROM ops_silver.jobs_master
-UNION ALL
-SELECT 
-    'Runs' AS entity,
-    COUNT(*) AS count
-FROM ops_silver.job_runs
-UNION ALL
-SELECT 
-    'Tasks' AS entity,
-    COUNT(*) AS count
-FROM ops_silver.job_run_tasks
-UNION ALL
-SELECT
-    'Failed Runs' AS entity,
-    COUNT(*) AS count
-FROM ops_silver.job_runs
-WHERE result_state = 'FAILED'
-ORDER BY entity
+SELECT 'jobs' AS entity, COUNT(*) AS row_count FROM ops_silver.jobs_master
+UNION ALL SELECT 'runs', COUNT(*) FROM ops_silver.job_runs
+UNION ALL SELECT 'tasks', COUNT(*) FROM ops_silver.job_run_tasks
+UNION ALL SELECT 'clusters', COUNT(*) FROM ops_silver.clusters
+UNION ALL SELECT 'job_permissions', COUNT(*) FROM ops_silver.job_permissions
+UNION ALL SELECT 'run_outputs', COUNT(*) FROM ops_silver.run_outputs
 """)
-
 display(summary)
 
-print("="*60)
-print("✓ TELEMETRY COLLECTION COMPLETE")
-print("="*60)
+dbutils.notebook.exit("success")

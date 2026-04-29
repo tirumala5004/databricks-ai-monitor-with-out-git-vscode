@@ -1,14 +1,9 @@
--- ============================================
--- MONITORING SCHEMA
--- ============================================
+-- Monitoring and self-healing control tables.
 
-CREATE SCHEMA IF NOT EXISTS monitoring;
-
--- ============================================
--- JOB SLA TABLE
--- ============================================
+CREATE DATABASE IF NOT EXISTS monitoring;
 
 CREATE TABLE IF NOT EXISTS monitoring.job_sla (
+    workspace_name STRING NOT NULL,
     job_id STRING NOT NULL,
     job_name STRING,
     expected_runtime_minutes INT,
@@ -22,12 +17,9 @@ CREATE TABLE IF NOT EXISTS monitoring.job_sla (
 )
 USING DELTA;
 
--- ============================================
--- RUN ACTIONS AUDIT TABLE
--- ============================================
-
 CREATE TABLE IF NOT EXISTS monitoring.run_actions (
-    action_id BIGINT,
+    action_id STRING,
+    workspace_name STRING,
     run_id STRING NOT NULL,
     job_id STRING NOT NULL,
     action STRING,
@@ -40,12 +32,9 @@ CREATE TABLE IF NOT EXISTS monitoring.run_actions (
 )
 USING DELTA;
 
--- ============================================
--- AI RCA FINDINGS TABLE
--- ============================================
-
 CREATE TABLE IF NOT EXISTS monitoring.rca_findings (
-    rca_id BIGINT,
+    rca_id STRING,
+    workspace_name STRING,
     run_id STRING NOT NULL,
     job_id STRING,
     failure_class STRING,
@@ -61,11 +50,8 @@ CREATE TABLE IF NOT EXISTS monitoring.rca_findings (
 )
 USING DELTA;
 
--- ============================================
--- CIRCUIT BREAKER TABLE
--- ============================================
-
 CREATE TABLE IF NOT EXISTS monitoring.circuit_breaker (
+    workspace_name STRING,
     job_id STRING NOT NULL,
     consecutive_failures INT,
     last_failure_time TIMESTAMP,
@@ -76,16 +62,24 @@ CREATE TABLE IF NOT EXISTS monitoring.circuit_breaker (
 )
 USING DELTA;
 
--- ============================================
--- CANARY OUTPUT TABLE
--- ============================================
-
 CREATE TABLE IF NOT EXISTS monitoring.canary_output (
-    canary_id BIGINT,
+    canary_id STRING,
+    workspace_name STRING,
     status STRING,
     test_name STRING,
     environment STRING,
     created_at TIMESTAMP,
     metadata MAP<STRING, STRING>
+)
+USING DELTA;
+
+CREATE TABLE IF NOT EXISTS monitoring.cluster_cost_rates (
+    node_type_id STRING NOT NULL,
+    cloud STRING,
+    dbu_per_hour DOUBLE,
+    infrastructure_cost_per_hour DOUBLE,
+    currency STRING,
+    effective_from DATE,
+    updated_at TIMESTAMP
 )
 USING DELTA;

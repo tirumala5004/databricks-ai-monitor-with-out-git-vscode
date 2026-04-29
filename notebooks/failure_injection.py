@@ -1,51 +1,43 @@
 # Databricks notebook source
-"""
-Failure Injection - Simulates controlled failure for self-heal testing
-First run fails intentionally, repair/rerun should succeed
-"""
+"""Failure injection job for validating repair/rerun automation."""
+
+from datetime import datetime
+import json
+import os
+import uuid
 
 from pyspark.sql import SparkSession
-import os
 
 # COMMAND ----------
 spark = SparkSession.builder.getOrCreate()
+dbutils.widgets.text("workspace_name", "primary", "Workspace Name")
+workspace_name = dbutils.widgets.get("workspace_name")
 
 # COMMAND ----------
-# Check for failure flag
-flag_path = "/dbfs/tmp/workflow_monitor_fail_once.flag"
+flag_path = f"/dbfs/tmp/workflow_monitor_fail_once_{workspace_name}.flag"
 
 if not os.path.exists(flag_path):
-    print("🎯 Injecting controlled failure...")
-    
-    # Create flag
+    print("Injecting controlled transient failure")
     os.makedirs(os.path.dirname(flag_path), exist_ok=True)
-    with open(flag_path, "w") as f:
-        f.write(f"first-failure-{datetime.utcnow().isoformat()}")
-    
-    # Simulate transient cluster issue
+    with open(flag_path, "w", encoding="utf-8") as handle:
+        handle.write(f"first-failure-{datetime.utcnow().isoformat()}")
     raise Exception("Simulated transient cluster startup failure for self-healing test")
 
-# COMMAND ----------
-# If we reach here, it's a recovery run
-print("✓ Recovery run - failure flag exists")
-
-# Write success marker
+print("Recovery run detected")
 recovery_data = [{
+    "canary_id": str(uuid.uuid4()),
+    "workspace_name": workspace_name,
     "status": "recovered",
     "test_name": "failure_injection",
-    "created_at": datetime.utcnow()
+    "environment": workspace_name,
+    "created_at": datetime.utcnow(),
+    "metadata": {"test_type": "failure_injection"},
 }]
 
-df = spark.createDataFrame(recovery_data)
-df.write.mode("append").saveAsTable("monitoring.canary_output")
-
-# COMMAND ----------
-# Clean up flag for next test
+spark.createDataFrame(recovery_data).write.mode("append").saveAsTable("monitoring.canary_output")
 os.remove(flag_path)
-print("✓ Failure injection test completed - cleaned up flag")
 
-# COMMAND ----------
 dbutils.notebook.exit(json.dumps({
     "status": "recovered",
-    "message": "Self-healing successful"
+    "message": "Self-healing validation succeeded",
 }))

@@ -1,35 +1,25 @@
--- ============================================
--- TELEMETRY TABLES (API-Based Collection)
--- ============================================
+-- Databricks workflow telemetry tables.
+-- Designed for Hive metastore deployments without Unity Catalog.
 
--- Create schemas (safe to run)
-CREATE SCHEMA IF NOT EXISTS ops_bronze;
-CREATE SCHEMA IF NOT EXISTS ops_silver;
-CREATE SCHEMA IF NOT EXISTS ops_gold;
-
--- ============================================
--- Bronze: Raw API Payloads
--- ============================================
+CREATE DATABASE IF NOT EXISTS ops_bronze;
+CREATE DATABASE IF NOT EXISTS ops_silver;
+CREATE DATABASE IF NOT EXISTS ops_gold;
 
 CREATE TABLE IF NOT EXISTS ops_bronze.jobs_api_raw (
     ingest_ts TIMESTAMP NOT NULL,
-    ingest_date DATE,  -- ✅ added for partition
+    ingest_date DATE NOT NULL,
     workspace_name STRING NOT NULL,
     entity_type STRING NOT NULL,
     entity_id STRING,
     payload_json STRING NOT NULL,
-    extraction_batch_id STRING
+    extraction_batch_id STRING NOT NULL
 )
 USING DELTA
 PARTITIONED BY (ingest_date)
-COMMENT 'Raw JSON payloads from Databricks Jobs API';
-
-
--- ============================================
--- Silver: Jobs Master
--- ============================================
+COMMENT 'Raw JSON payloads from Databricks workspace APIs';
 
 CREATE TABLE IF NOT EXISTS ops_silver.jobs_master (
+    workspace_name STRING NOT NULL,
     job_id BIGINT NOT NULL,
     job_name STRING,
     creator STRING,
@@ -42,16 +32,12 @@ CREATE TABLE IF NOT EXISTS ops_silver.jobs_master (
     ingest_ts TIMESTAMP
 )
 USING DELTA
-COMMENT 'Normalized job definitions from API';
-
-
--- ============================================
--- Silver: Job Runs
--- ============================================
+COMMENT 'Latest normalized job definitions';
 
 CREATE TABLE IF NOT EXISTS ops_silver.job_runs (
+    workspace_name STRING NOT NULL,
     run_id BIGINT NOT NULL,
-    job_id BIGINT NOT NULL,
+    job_id BIGINT,
     run_name STRING,
     trigger STRING,
     start_time BIGINT,
@@ -61,25 +47,21 @@ CREATE TABLE IF NOT EXISTS ops_silver.job_runs (
     result_state STRING,
     state_message STRING,
     run_page_url STRING,
-    start_ts TIMESTAMP,
-    start_date DATE,  -- ✅ added for partition
-    end_ts TIMESTAMP,
-    runtime_min DOUBLE,
-    queue_duration_min DOUBLE,
     num_tasks INT,
     attempt_number INT,
-    ingest_ts TIMESTAMP
+    ingest_ts TIMESTAMP,
+    start_ts TIMESTAMP,
+    end_ts TIMESTAMP,
+    start_date DATE,
+    runtime_min DOUBLE,
+    queue_duration_min DOUBLE
 )
 USING DELTA
 PARTITIONED BY (start_date)
-COMMENT 'Normalized job run history from API';
-
-
--- ============================================
--- Silver: Job Run Tasks
--- ============================================
+COMMENT 'Incremental normalized job run history';
 
 CREATE TABLE IF NOT EXISTS ops_silver.job_run_tasks (
+    workspace_name STRING NOT NULL,
     run_id BIGINT NOT NULL,
     task_key STRING NOT NULL,
     task_run_id BIGINT,
@@ -91,32 +73,65 @@ CREATE TABLE IF NOT EXISTS ops_silver.job_run_tasks (
     state_message STRING,
     start_time BIGINT,
     end_time BIGINT,
-    duration_seconds DOUBLE,
     attempt_number INT,
     cluster_instance STRING,
+    ingest_ts TIMESTAMP,
+    duration_seconds DOUBLE
+)
+USING DELTA
+COMMENT 'Task-level execution details from enriched runs';
+
+CREATE TABLE IF NOT EXISTS ops_silver.clusters (
+    workspace_name STRING NOT NULL,
+    cluster_id STRING NOT NULL,
+    cluster_name STRING,
+    cluster_state STRING,
+    spark_version STRING,
+    node_type_id STRING,
+    driver_node_type_id STRING,
+    num_workers INT,
+    cluster_json STRING,
     ingest_ts TIMESTAMP
 )
 USING DELTA
-COMMENT 'Task-level execution details from API';
+COMMENT 'Latest workspace cluster inventory';
 
+CREATE TABLE IF NOT EXISTS ops_silver.job_permissions (
+    workspace_name STRING NOT NULL,
+    job_id BIGINT NOT NULL,
+    principal STRING NOT NULL,
+    permissions_json STRING,
+    ingest_ts TIMESTAMP
+)
+USING DELTA
+COMMENT 'Latest job access-control list snapshot';
 
--- ============================================
--- Gold: Daily Job Summary
--- ============================================
+CREATE TABLE IF NOT EXISTS ops_silver.run_outputs (
+    workspace_name STRING NOT NULL,
+    run_id BIGINT NOT NULL,
+    job_id BIGINT,
+    error STRING,
+    error_trace STRING,
+    notebook_result STRING,
+    collection_error STRING,
+    ingest_ts TIMESTAMP
+)
+USING DELTA
+COMMENT 'Failed-run output and collection errors from Jobs API';
 
 CREATE TABLE IF NOT EXISTS ops_gold.job_daily_summary (
+    workspace_name STRING NOT NULL,
     run_date DATE NOT NULL,
     job_id BIGINT NOT NULL,
     job_name STRING,
-    total_runs INT,
-    success_runs INT,
-    failed_runs INT,
+    total_runs BIGINT,
+    success_runs BIGINT,
+    failed_runs BIGINT,
     avg_runtime_min DOUBLE,
     max_runtime_min DOUBLE,
     p95_runtime_min DOUBLE,
     total_duration_hours DOUBLE,
-    avg_queue_duration_min DOUBLE,
     last_updated TIMESTAMP
 )
 USING DELTA
-COMMENT 'Daily aggregated job performance metrics';
+COMMENT 'Daily job performance summary';
