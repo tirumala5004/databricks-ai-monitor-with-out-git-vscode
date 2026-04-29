@@ -1,0 +1,40 @@
+bundle:
+  name: databricks-ai-workflow-monitor
+  
+variables:
+  workspace_name:
+    description: "Workspace identifier for telemetry collection"
+    default: "production"
+  
+  lookback_days:
+    description: "Days of historical data to collect"
+    default: 30
+  
+  catalog_prefix:
+    description: "Catalog prefix for data isolation"
+    default: "ops"
+
+include:
+  - resources/*.yml
+
+targets:
+  dev:
+    mode: development
+    default: true
+    workspace:
+      host: https://your-workspace-dev.cloud.databricks.com
+    variables:
+      workspace_name: "dev"
+      catalog_prefix: "ops_dev"
+    
+  prod:
+    mode: production
+    workspace:
+      host: https://your-workspace-prod.cloud.databricks.com
+    variables:
+      workspace_name: "prod"
+      catalog_prefix: "ops"
+    
+    # Production requires explicit approval
+    run_as:
+      service_principal_name: "sp-databricks-monitor"

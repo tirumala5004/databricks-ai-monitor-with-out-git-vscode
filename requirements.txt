@@ -1,0 +1,6 @@
+databricks-sdk
+databricks-cli
+pyspark
+requests
+pydantic
+python-dotenv
